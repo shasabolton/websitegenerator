@@ -112,7 +112,8 @@
     },
     {
       "label": "Instructions",
-      "href": "instructions"
+      "href": "instructions",
+      "hide": true
     },
     {
       "label": "Talking Head Help",
