@@ -144,6 +144,7 @@ async function buildBlockRenderContext(products, pageCtx = {}) {
     buildProductThumbRowHtml: (catalogProducts, slugs) =>
       buildProductThumbRowHtml(catalogProducts, slugs, productThumbTemplate, productThumbRowTemplate),
     products: Array.isArray(products) ? products : [],
+    shopData: pageCtx.shopData && typeof pageCtx.shopData === "object" ? pageCtx.shopData : null,
     pagePath: String(pageCtx.pagePath || "").trim(),
     homePageHref: pageCtx.homePageHref ?? null,
     previewShell: pageCtx.previewShell === true,
@@ -164,6 +165,7 @@ async function generateContentPageBodyFromData(ctx) {
   const [contentPageTemplate, blockCtx] = await Promise.all([
     window.generateAnyPage.fetchText("./templates/partials/contentPage.html"),
     buildBlockRenderContext(products, {
+      shopData,
       pagePath: ctx.pagePath,
       homePageHref: ctx.homePageHref,
       previewShell: ctx.previewShell,

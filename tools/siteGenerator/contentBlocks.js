@@ -136,6 +136,52 @@ function normalizeButtonItems(items) {
     .filter((item) => item.url || item.text);
 }
 
+/** Primary site plus its www and bare host, so either form counts as this site. */
+function siteHostnames(shopData) {
+  const raw = shopData?.websites?.primary;
+  if (!raw || typeof raw !== "string") {
+    return [];
+  }
+  let host = "";
+  try {
+    host = new URL(raw.trim()).hostname.toLowerCase();
+  } catch {
+    return [];
+  }
+  if (!host) {
+    return [];
+  }
+  const bare = host.replace(/^www\./, "");
+  return [...new Set([host, bare, `www.${bare}`])];
+}
+
+/**
+ * Off-site http(s) links open in a new tab. Relative links and this site's own
+ * absolute URLs stay in the same tab.
+ * @param {string} url
+ * @param {object | null | undefined} shopData
+ */
+function buttonOpensNewTab(url, shopData) {
+  const value = String(url || "").trim();
+  if (!value || !/^(https?:)?\/\//i.test(value)) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(value, "https://site.invalid");
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const hosts = siteHostnames(shopData);
+  if (!hosts.length) {
+    return true;
+  }
+  return !hosts.includes(parsed.hostname.toLowerCase());
+}
+
 function normalizeCarouselItems(items, parseYoutubeVideoId) {
   if (!Array.isArray(items) || items.length === 0) {
     return [];
@@ -346,8 +392,9 @@ async function renderBlock(block, ctx) {
           return "";
         }
         const safeUrl = escapeHtml(url);
-        const external = /^https?:\/\//i.test(url);
-        const targetAttrs = external ? ' target="_blank" rel="noopener noreferrer"' : "";
+        const targetAttrs = buttonOpensNewTab(url, ctx?.shopData)
+          ? ' target="_blank" rel="noopener noreferrer"'
+          : "";
         return `<a class="content-button" href="${safeUrl}"${targetAttrs}>${text}</a>`;
       })
       .filter(Boolean);

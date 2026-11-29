@@ -376,7 +376,7 @@ async function buildImageCarouselHtml(items, productTitleRaw, carouselPartial) {
 
 /**
  * @param {unknown} links
- * @param {{ pagePath?: string, homePageHref?: string | null, previewShell?: boolean }} [linkCtx]
+ * @param {{ pagePath?: string, homePageHref?: string | null, previewShell?: boolean, shopData?: object }} [linkCtx]
  * @returns {Promise<string>}
  */
 async function buildProductLinksHtml(links, linkCtx = {}) {
@@ -393,6 +393,7 @@ async function buildProductLinksHtml(links, linkCtx = {}) {
     { type: "buttons", buttons: items },
     {
       lenient: true,
+      shopData: linkCtx.shopData && typeof linkCtx.shopData === "object" ? linkCtx.shopData : null,
       pagePath: String(linkCtx.pagePath || "").trim(),
       homePageHref: linkCtx.homePageHref ?? null,
       previewShell: linkCtx.previewShell === true,
@@ -446,6 +447,7 @@ async function generateProductBody(ctx) {
 
   const carouselHtml = await buildImageCarouselHtml(carouselItems, title, carouselPartial);
   const linksHtml = await buildProductLinksHtml(row.LINKS, {
+    shopData,
     pagePath: `shop/${productSlug}`,
     homePageHref: ctx.homePageHref,
     previewShell: ctx.previewShell,

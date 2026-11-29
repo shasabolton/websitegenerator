@@ -375,8 +375,11 @@ function bindPageSettingsControls() {
 
 async function buildEditBodyPayload(pageData, ctx) {
   const { shopData, products, blockCtx, pagePath } = ctx;
-  if (blockCtx && Array.isArray(products)) {
-    blockCtx.products = products;
+  if (blockCtx) {
+    if (Array.isArray(products)) {
+      blockCtx.products = products;
+    }
+    blockCtx.shopData = shopData && typeof shopData === "object" ? shopData : null;
   }
   const page = ensurePageDataShape(pageData);
   const blocks = Array.isArray(page.blocks) ? page.blocks : [];
