@@ -1,23 +1,35 @@
 {
-  "version": 3,
-  "notes": "Cart maps ISO country to a zone: AU and NZ have dedicated tiers; Germany, other EU, UK, and Other use the default international postage zone. Germany and the UK prepay import charges (duty, handling, postal fee, VAT). eurToAud is the ECB reference rate from 26 Oct 2026 (AUD per 1 EUR); gbpToAud is the reference rate for UK charge conversion. Update exchange rates when they move. handlingEurPerItem and handlingGbpPerItem apply from handlingFrom.",
+  "version": 4,
+  "notes": "Postage tiers match countryCodes; a zone with default true is the fallback. importCharges are prepaid duty, handling, postal fee and VAT for the cart ship-to values in shipTo (DE, GB, __EU__, and so on). Those amounts are in a foreign currency; toAud is AUD per 1 unit (ECB-style reference: EUR 1.5927 on 26 Oct 2026, GBP 2.02). count \"lines\" charges duty and handling once per cart line; \"quantity\" charges per unit. handlingPerItem applies from handlingFrom inclusive; omit handlingFrom to always charge it. vatRate applies to the AUD value of the parts named in vatBase (goods, postage, duty, handling, postalFee). Add, edit, or remove a block here without redeploying the checkout worker. The cart ship-to list and the countries Stripe accepts for each choice still live in the cart page and the worker.",
   "currency": "AUD",
-  "germanyImport": {
-    "vatRate": 0.19,
-    "dutyEurPerItem": 3,
-    "handlingEurPerItem": 2,
-    "handlingFrom": "2026-11-01",
-    "postalFeeEur": 0.5,
-    "eurToAud": 1.5927
-  },
-  "ukImport": {
-    "vatRate": 0.2,
-    "dutyGbpPerItem": 3,
-    "handlingGbpPerItem": 2,
-    "handlingFrom": "2026-11-01",
-    "postalFeeGbp": 0.5,
-    "gbpToAud": 2.02
-  },
+  "importCharges": [
+    {
+      "shipTo": ["DE"],
+      "countryLabel": "Germany",
+      "description": "VAT, duty, handling and postal fee",
+      "toAud": 1.5927,
+      "count": "lines",
+      "dutyPerItem": 3,
+      "handlingPerItem": 2,
+      "handlingFrom": "2026-11-01",
+      "postalFee": 0.5,
+      "vatRate": 0.19,
+      "vatBase": ["goods", "postage", "duty"]
+    },
+    {
+      "shipTo": ["GB"],
+      "countryLabel": "United Kingdom",
+      "description": "VAT, duty, handling and postal fee",
+      "toAud": 2.02,
+      "count": "lines",
+      "dutyPerItem": 3,
+      "handlingPerItem": 2,
+      "handlingFrom": "2026-11-01",
+      "postalFee": 0.5,
+      "vatRate": 0.2,
+      "vatBase": ["goods", "postage", "duty"]
+    }
+  ],
   "rates": [
     {
       "countryCodes": ["AU"],

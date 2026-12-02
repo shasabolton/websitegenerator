@@ -695,38 +695,84 @@ window.siteCart = new ShoppingCart("Contraption Cart");
         return Math.round(Math.max(0, Number(n) || 0) * 100) / 100;
       }
 
-      function germanyImportConfig() {
-        var cfg = shippingRatesConfig && shippingRatesConfig.germanyImport;
-        function num(value, fallback) {
-          var n = Number(value);
-          return Number.isFinite(n) && n >= 0 ? n : fallback;
-        }
-        var rate = Number(cfg && cfg.eurToAud);
-        return {
-          vatRate: num(cfg && cfg.vatRate, 0.19),
-          dutyEurPerItem: num(cfg && cfg.dutyEurPerItem, 3),
-          handlingEurPerItem: num(cfg && cfg.handlingEurPerItem, 2),
-          handlingFrom: String((cfg && cfg.handlingFrom) || "2026-11-01"),
-          postalFeeEur: num(cfg && cfg.postalFeeEur, 0.5),
-          eurToAud: Number.isFinite(rate) && rate > 0 ? rate : 1.5927,
-        };
+      function nonNeg(value, fallback) {
+        var n = Number(value);
+        return Number.isFinite(n) && n >= 0 ? n : fallback;
       }
 
-      function ukImportConfig() {
-        var cfg = shippingRatesConfig && shippingRatesConfig.ukImport;
-        function num(value, fallback) {
-          var n = Number(value);
-          return Number.isFinite(n) && n >= 0 ? n : fallback;
+      function positiveRate(value, fallback) {
+        var n = Number(value);
+        return Number.isFinite(n) && n > 0 ? n : fallback;
+      }
+
+      function legacyImportRules() {
+        var de = (shippingRatesConfig && shippingRatesConfig.germanyImport) || {};
+        var uk = (shippingRatesConfig && shippingRatesConfig.ukImport) || {};
+        return [
+          {
+            shipTo: ["DE"],
+            toAud: positiveRate(de.eurToAud, 1.5927),
+            count: "lines",
+            dutyPerItem: nonNeg(de.dutyEurPerItem, 3),
+            handlingPerItem: nonNeg(de.handlingEurPerItem, 2),
+            handlingFrom: String(de.handlingFrom || "2026-11-01"),
+            postalFee: nonNeg(de.postalFeeEur, 0.5),
+            vatRate: nonNeg(de.vatRate, 0.19),
+            vatBase: ["goods", "postage", "duty"],
+          },
+          {
+            shipTo: ["GB"],
+            toAud: positiveRate(uk.gbpToAud, 2.02),
+            count: "lines",
+            dutyPerItem: nonNeg(uk.dutyGbpPerItem, 3),
+            handlingPerItem: nonNeg(uk.handlingGbpPerItem, 2),
+            handlingFrom: String(uk.handlingFrom || "2026-11-01"),
+            postalFee: nonNeg(uk.postalFeeGbp, 0.5),
+            vatRate: nonNeg(uk.vatRate, 0.2),
+            vatBase: ["goods", "postage", "duty"],
+          },
+        ];
+      }
+
+      function importRules() {
+        var rules = shippingRatesConfig && shippingRatesConfig.importCharges;
+        if (Array.isArray(rules)) {
+          return rules;
         }
-        var rate = Number(cfg && cfg.gbpToAud);
-        return {
-          vatRate: num(cfg && cfg.vatRate, 0.2),
-          dutyGbpPerItem: num(cfg && cfg.dutyGbpPerItem, 3),
-          handlingGbpPerItem: num(cfg && cfg.handlingGbpPerItem, 2),
-          handlingFrom: String((cfg && cfg.handlingFrom) || "2026-11-01"),
-          postalFeeGbp: num(cfg && cfg.postalFeeGbp, 0.5),
-          gbpToAud: Number.isFinite(rate) && rate > 0 ? rate : 2.02,
-        };
+        return legacyImportRules();
+      }
+
+      function importRuleForSelection(selection) {
+        var rules = importRules();
+        for (var i = 0; i < rules.length; i++) {
+          var rule = rules[i];
+          if (!rule) {
+            continue;
+          }
+          var keys = Array.isArray(rule.shipTo) ? rule.shipTo : [rule.shipTo];
+          for (var k = 0; k < keys.length; k++) {
+            if (String(keys[k] || "").trim() === selection) {
+              return rule;
+            }
+          }
+        }
+        return null;
+      }
+
+      function cartImportItemCount(rule) {
+        var items = cart.data && cart.data.items ? cart.data.items : [];
+        if (rule && rule.count === "quantity") {
+          return items.reduce(function (sum, line) {
+            return sum + Math.max(0, Math.floor(Number(line && line.quantity)) || 0);
+          }, 0);
+        }
+        return items.length;
+      }
+
+      function centsFromForeign(amount, toAud) {
+        var rate = Number(toAud);
+        var fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
+        return Math.round(Math.max(0, Number(amount) || 0) * fx * 100);
       }
 
       function resolveShippingZone(countryCode) {
@@ -911,54 +957,61 @@ window.siteCart = new ShoppingCart("Contraption Cart");
       }
 
       /**
-       * Prepaid import charges for Germany and the UK. Same-SKU quantity is one item.
-       * The checkout worker recalculates the same amounts.
+       * Prepaid import charges from shippingRates.json importCharges.
+       * The checkout worker applies the same list. count "lines" is one charge per cart line.
        */
       function cartShipAndImportBreakdown(itemTotal, discountAmount) {
         var postage = roundMoney(cartPostageAmount());
-        var selection = getCartShipToSelection();
-        if (selection !== "DE" && selection !== "GB") {
-          return {
-            postage: postage,
-            duty: 0,
-            handling: 0,
-            postalFee: 0,
-            vat: 0,
-            importTotal: 0,
-            shipAndImport: postage,
-          };
+        var postageCents = Math.round(postage * 100);
+        var empty = {
+          postage: postage,
+          duty: 0,
+          handling: 0,
+          postalFee: 0,
+          vat: 0,
+          importTotal: 0,
+          shipAndImport: postage,
+        };
+        var rule = importRuleForSelection(getCartShipToSelection());
+        if (!rule) {
+          return empty;
         }
-        var items = (cart.data && cart.data.items ? cart.data.items : []).length;
-        var goods = Math.max(0, (Number(itemTotal) || 0) - (Number(discountAmount) || 0));
+        var count = cartImportItemCount(rule);
+        var goodsCents = Math.round(
+          Math.max(0, (Number(itemTotal) || 0) - (Number(discountAmount) || 0)) * 100,
+        );
         var today = new Date().toISOString().slice(0, 10);
-        var cfg;
-        var duty;
-        var handlingPer;
-        var handling;
-        var postalFee;
-        if (selection === "DE") {
-          cfg = germanyImportConfig();
-          duty = roundMoney(cfg.dutyEurPerItem * items * cfg.eurToAud);
-          handlingPer = today >= cfg.handlingFrom ? cfg.handlingEurPerItem : 0;
-          handling = roundMoney(handlingPer * items * cfg.eurToAud);
-          postalFee = roundMoney(cfg.postalFeeEur * cfg.eurToAud);
-        } else {
-          cfg = ukImportConfig();
-          duty = roundMoney(cfg.dutyGbpPerItem * items * cfg.gbpToAud);
-          handlingPer = today >= cfg.handlingFrom ? cfg.handlingGbpPerItem : 0;
-          handling = roundMoney(handlingPer * items * cfg.gbpToAud);
-          postalFee = roundMoney(cfg.postalFeeGbp * cfg.gbpToAud);
+        var handlingFrom = String(rule.handlingFrom || "").trim();
+        var handlingPer =
+          !handlingFrom || today >= handlingFrom ? nonNeg(rule.handlingPerItem, 0) : 0;
+        var dutyCents = centsFromForeign(nonNeg(rule.dutyPerItem, 0) * count, rule.toAud);
+        var handlingCents = centsFromForeign(handlingPer * count, rule.toAud);
+        var postalFeeCents = centsFromForeign(nonNeg(rule.postalFee, 0), rule.toAud);
+        var parts = {
+          goods: goodsCents,
+          postage: postageCents,
+          duty: dutyCents,
+          handling: handlingCents,
+          postalFee: postalFeeCents,
+        };
+        var vatBase =
+          Array.isArray(rule.vatBase) && rule.vatBase.length
+            ? rule.vatBase
+            : ["goods", "postage", "duty"];
+        var vatBaseCents = 0;
+        for (var i = 0; i < vatBase.length; i++) {
+          vatBaseCents += parts[vatBase[i]] || 0;
         }
-        var vat = roundMoney(cfg.vatRate * (goods + postage + duty));
-        var importTotal = roundMoney(duty + handling + postalFee + vat);
+        var vatCents = Math.round(nonNeg(rule.vatRate, 0) * vatBaseCents);
+        var importCents = dutyCents + handlingCents + postalFeeCents + vatCents;
         return {
           postage: postage,
-          duty: duty,
-          handling: handling,
-          postalFee: postalFee,
-          vat: vat,
-          importTotal: importTotal,
-          shipAndImport: roundMoney(postage + importTotal),
+          duty: dutyCents / 100,
+          handling: handlingCents / 100,
+          postalFee: postalFeeCents / 100,
+          vat: vatCents / 100,
+          importTotal: importCents / 100,
+          shipAndImport: (postageCents + importCents) / 100,
         };
       }
 

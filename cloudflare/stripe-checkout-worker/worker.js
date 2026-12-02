@@ -6,7 +6,8 @@
  *   STRIPE_WEBHOOK_SECRET   whsec_... from the Stripe webhook endpoint
  *   RESEND_API_KEY          re_... (same Resend account as the newsletter worker)
  * Vars (wrangler.jsonc):
- *   SITE_ORIGIN   https://www.contraptioncart.com (prices/config are read from here)
+ *   SITE_ORIGIN   https://www.contraptioncart.com (prices/config are read from here).
+ *                 Import charge rules are the importCharges list in shippingRates.json.
  *   SHOP_DISPLAY_NAME  name shown on the Stripe Checkout page (the Stripe account is shared)
  *   NOTIFY_TO     order notification recipient
  *   FROM_EMAIL    Resend sender
@@ -305,7 +306,7 @@ async function priceCart(env, payload) {
     shipTo,
     itemTotalCents - discountCents,
     postage,
-    lines.length,
+    lines,
   );
 
   return {
@@ -347,65 +348,101 @@ function zeroImportCents() {
   };
 }
 
-function importChargeCents(shippingRates, shipTo, goodsCents, postageCentsAmount, itemCount) {
-  if (shipTo === "DE") {
-    return germanyImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount);
-  }
-  if (shipTo === "GB") {
-    return ukImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount);
-  }
-  return zeroImportCents();
+function nonNegNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-/** Germany prepaid import charges. Same-SKU quantity is one item. Amounts are AUD cents. */
-function germanyImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount) {
-  const cfg = shippingRates?.germanyImport || {};
-  const nonNeg = (value, fallback) => {
-    const n = Number(value);
-    return Number.isFinite(n) && n >= 0 ? n : fallback;
-  };
-  const rate = Number(cfg.eurToAud);
-  const eurToAud = Number.isFinite(rate) && rate > 0 ? rate : 1.5927;
-  const count = Math.max(0, Math.floor(Number(itemCount)) || 0);
-  const today = new Date().toISOString().slice(0, 10);
-  const handlingFrom = String(cfg.handlingFrom || "2026-11-01");
-  const handlingEurPer = today >= handlingFrom ? nonNeg(cfg.handlingEurPerItem, 2) : 0;
-  const audCents = (eur) => Math.round(eur * eurToAud * 100);
-  const dutyCents = audCents(nonNeg(cfg.dutyEurPerItem, 3) * count);
-  const handlingCents = audCents(handlingEurPer * count);
-  const postalFeeCents = audCents(nonNeg(cfg.postalFeeEur, 0.5));
-  const vatCents = Math.round(nonNeg(cfg.vatRate, 0.19) * (goodsCents + postageCentsAmount + dutyCents));
-  return {
-    countryLabel: "Germany",
-    description: "VAT, duty, handling and postal fee",
-    dutyCents,
-    handlingCents,
-    postalFeeCents,
-    vatCents,
-  };
+function positiveRate(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-/** UK prepaid import charges. Same-SKU quantity is one item. Amounts are AUD cents. */
-function ukImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount) {
-  const cfg = shippingRates?.ukImport || {};
-  const nonNeg = (value, fallback) => {
-    const n = Number(value);
-    return Number.isFinite(n) && n >= 0 ? n : fallback;
-  };
-  const rate = Number(cfg.gbpToAud);
-  const gbpToAud = Number.isFinite(rate) && rate > 0 ? rate : 2.02;
-  const count = Math.max(0, Math.floor(Number(itemCount)) || 0);
+/**
+ * Prepaid import charges from shippingRates.json importCharges.
+ * The cart page applies the same list. Amounts are AUD cents.
+ * Until importCharges is published, germanyImport / ukImport still apply.
+ */
+function importChargeCents(shippingRates, shipTo, goodsCents, postageCentsAmount, lines) {
+  const rule = importChargeRules(shippingRates).find((entry) => importRuleMatches(entry, shipTo));
+  if (!rule) {
+    return zeroImportCents();
+  }
+  return applyImportRule(rule, goodsCents, postageCentsAmount, lines);
+}
+
+function importChargeRules(shippingRates) {
+  if (Array.isArray(shippingRates?.importCharges)) {
+    return shippingRates.importCharges;
+  }
+  const de = shippingRates?.germanyImport || {};
+  const uk = shippingRates?.ukImport || {};
+  return [
+    {
+      shipTo: ["DE"],
+      countryLabel: "Germany",
+      description: "VAT, duty, handling and postal fee",
+      toAud: positiveRate(de.eurToAud, 1.5927),
+      count: "lines",
+      dutyPerItem: nonNegNumber(de.dutyEurPerItem, 3),
+      handlingPerItem: nonNegNumber(de.handlingEurPerItem, 2),
+      handlingFrom: String(de.handlingFrom || "2026-11-01"),
+      postalFee: nonNegNumber(de.postalFeeEur, 0.5),
+      vatRate: nonNegNumber(de.vatRate, 0.19),
+      vatBase: ["goods", "postage", "duty"],
+    },
+    {
+      shipTo: ["GB"],
+      countryLabel: "United Kingdom",
+      description: "VAT, duty, handling and postal fee",
+      toAud: positiveRate(uk.gbpToAud, 2.02),
+      count: "lines",
+      dutyPerItem: nonNegNumber(uk.dutyGbpPerItem, 3),
+      handlingPerItem: nonNegNumber(uk.handlingGbpPerItem, 2),
+      handlingFrom: String(uk.handlingFrom || "2026-11-01"),
+      postalFee: nonNegNumber(uk.postalFeeGbp, 0.5),
+      vatRate: nonNegNumber(uk.vatRate, 0.2),
+      vatBase: ["goods", "postage", "duty"],
+    },
+  ];
+}
+
+function importRuleMatches(rule, shipTo) {
+  const keys = Array.isArray(rule?.shipTo) ? rule.shipTo : [rule?.shipTo];
+  return keys.some((key) => String(key ?? "").trim() === shipTo);
+}
+
+function importItemCount(rule, lines) {
+  const rows = Array.isArray(lines) ? lines : [];
+  if (rule?.count === "quantity") {
+    return rows.reduce((sum, line) => sum + Math.max(0, Math.floor(Number(line?.quantity)) || 0), 0);
+  }
+  return rows.length;
+}
+
+function applyImportRule(rule, goodsCents, postageCentsAmount, lines) {
+  const toAud = positiveRate(rule.toAud, 1);
+  const count = importItemCount(rule, lines);
   const today = new Date().toISOString().slice(0, 10);
-  const handlingFrom = String(cfg.handlingFrom || "2026-11-01");
-  const handlingGbpPer = today >= handlingFrom ? nonNeg(cfg.handlingGbpPerItem, 2) : 0;
-  const audCents = (gbp) => Math.round(gbp * gbpToAud * 100);
-  const dutyCents = audCents(nonNeg(cfg.dutyGbpPerItem, 3) * count);
-  const handlingCents = audCents(handlingGbpPer * count);
-  const postalFeeCents = audCents(nonNeg(cfg.postalFeeGbp, 0.5));
-  const vatCents = Math.round(nonNeg(cfg.vatRate, 0.2) * (goodsCents + postageCentsAmount + dutyCents));
+  const handlingFrom = String(rule.handlingFrom || "").trim();
+  const handlingPer = !handlingFrom || today >= handlingFrom ? nonNegNumber(rule.handlingPerItem, 0) : 0;
+  const audCents = (foreignAmount) => Math.round(Math.max(0, Number(foreignAmount) || 0) * toAud * 100);
+  const dutyCents = audCents(nonNegNumber(rule.dutyPerItem, 0) * count);
+  const handlingCents = audCents(handlingPer * count);
+  const postalFeeCents = audCents(nonNegNumber(rule.postalFee, 0));
+  const parts = {
+    goods: goodsCents,
+    postage: postageCentsAmount,
+    duty: dutyCents,
+    handling: handlingCents,
+    postalFee: postalFeeCents,
+  };
+  const vatBase = Array.isArray(rule.vatBase) && rule.vatBase.length ? rule.vatBase : ["goods", "postage", "duty"];
+  const vatBaseCents = vatBase.reduce((sum, key) => sum + (parts[key] || 0), 0);
+  const vatCents = Math.round(nonNegNumber(rule.vatRate, 0) * vatBaseCents);
   return {
-    countryLabel: "United Kingdom",
-    description: "VAT, duty, handling and postal fee",
+    countryLabel: String(rule.countryLabel || "").trim(),
+    description: String(rule.description || "VAT, duty, handling and postal fee").trim(),
     dutyCents,
     handlingCents,
     postalFeeCents,
