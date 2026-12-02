@@ -57,6 +57,7 @@ const SHIP_TO = {
   NZ: { label: "New Zealand", postageCountry: "NZ", countries: ["NZ"] },
   DE: { label: "Germany", postageCountry: "DE", countries: ["DE"] },
   __EU__: { label: "European Union", postageCountry: "FR", countries: EU_COUNTRY_CODES },
+  // Stripe country code GB covers UK shipping addresses in England, Scotland, Wales and Northern Ireland.
   GB: { label: "United Kingdom", postageCountry: "GB", countries: ["GB"] },
   __OTHER__: {
     label: "Other countries",
@@ -299,10 +300,13 @@ async function priceCart(env, payload) {
   const discountCents = discount ? discount.amountCents : 0;
   const postage = shipToDef.pickup ? 0 : postageCents(shippingRates, shipToDef.postageCountry, grams);
 
-  const imports =
-    shipTo === "DE"
-      ? germanyImportCents(shippingRates, itemTotalCents - discountCents, postage, lines.length)
-      : { dutyCents: 0, handlingCents: 0, postalFeeCents: 0, vatCents: 0 };
+  const imports = importChargeCents(
+    shippingRates,
+    shipTo,
+    itemTotalCents - discountCents,
+    postage,
+    lines.length,
+  );
 
   return {
     shipTo,
@@ -315,6 +319,8 @@ async function priceCart(env, payload) {
     discount,
     discountCents,
     postageCents: postage,
+    importCountryLabel: imports.countryLabel,
+    importDescription: imports.description,
     dutyCents: imports.dutyCents,
     handlingCents: imports.handlingCents,
     postalFeeCents: imports.postalFeeCents,
@@ -328,6 +334,27 @@ async function priceCart(env, payload) {
       imports.postalFeeCents +
       imports.vatCents,
   };
+}
+
+function zeroImportCents() {
+  return {
+    countryLabel: "",
+    description: "",
+    dutyCents: 0,
+    handlingCents: 0,
+    postalFeeCents: 0,
+    vatCents: 0,
+  };
+}
+
+function importChargeCents(shippingRates, shipTo, goodsCents, postageCentsAmount, itemCount) {
+  if (shipTo === "DE") {
+    return germanyImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount);
+  }
+  if (shipTo === "GB") {
+    return ukImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount);
+  }
+  return zeroImportCents();
 }
 
 /** Germany prepaid import charges. Same-SKU quantity is one item. Amounts are AUD cents. */
@@ -348,7 +375,42 @@ function germanyImportCents(shippingRates, goodsCents, postageCentsAmount, itemC
   const handlingCents = audCents(handlingEurPer * count);
   const postalFeeCents = audCents(nonNeg(cfg.postalFeeEur, 0.5));
   const vatCents = Math.round(nonNeg(cfg.vatRate, 0.19) * (goodsCents + postageCentsAmount + dutyCents));
-  return { dutyCents, handlingCents, postalFeeCents, vatCents };
+  return {
+    countryLabel: "Germany",
+    description: "VAT, duty, handling and postal fee",
+    dutyCents,
+    handlingCents,
+    postalFeeCents,
+    vatCents,
+  };
+}
+
+/** UK prepaid import charges. Same-SKU quantity is one item. Amounts are AUD cents. */
+function ukImportCents(shippingRates, goodsCents, postageCentsAmount, itemCount) {
+  const cfg = shippingRates?.ukImport || {};
+  const nonNeg = (value, fallback) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const rate = Number(cfg.gbpToAud);
+  const gbpToAud = Number.isFinite(rate) && rate > 0 ? rate : 2.02;
+  const count = Math.max(0, Math.floor(Number(itemCount)) || 0);
+  const today = new Date().toISOString().slice(0, 10);
+  const handlingFrom = String(cfg.handlingFrom || "2026-11-01");
+  const handlingGbpPer = today >= handlingFrom ? nonNeg(cfg.handlingGbpPerItem, 2) : 0;
+  const audCents = (gbp) => Math.round(gbp * gbpToAud * 100);
+  const dutyCents = audCents(nonNeg(cfg.dutyGbpPerItem, 3) * count);
+  const handlingCents = audCents(handlingGbpPer * count);
+  const postalFeeCents = audCents(nonNeg(cfg.postalFeeGbp, 0.5));
+  const vatCents = Math.round(nonNeg(cfg.vatRate, 0.2) * (goodsCents + postageCentsAmount + dutyCents));
+  return {
+    countryLabel: "United Kingdom",
+    description: "VAT, duty, handling and postal fee",
+    dutyCents,
+    handlingCents,
+    postalFeeCents,
+    vatCents,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +490,7 @@ async function createCheckoutSession(env, order) {
   const shippingName = order.shipToDef.pickup
     ? "Pickup"
     : importCents > 0
-      ? `Postage to ${order.shipToDef.label} + import charges`
+      ? `Postage to ${order.shipToDef.label} + import charges (${order.importDescription})`
       : `Postage to ${order.shipToDef.label}`;
 
   const metadata = {
@@ -441,10 +503,20 @@ async function createCheckoutSession(env, order) {
     discount_code: order.discount?.code || "",
     discount_cents: order.discountCents,
     postage_cents: order.postageCents,
-    de_duty_cents: order.dutyCents,
-    de_handling_cents: order.handlingCents,
-    de_postal_fee_cents: order.postalFeeCents,
-    de_vat_cents: order.vatCents,
+    import_country_label: order.importCountryLabel,
+    import_description: order.importDescription,
+    import_duty_cents: order.dutyCents,
+    import_handling_cents: order.handlingCents,
+    import_postal_fee_cents: order.postalFeeCents,
+    import_vat_cents: order.vatCents,
+    de_duty_cents: order.shipTo === "DE" ? order.dutyCents : 0,
+    de_handling_cents: order.shipTo === "DE" ? order.handlingCents : 0,
+    de_postal_fee_cents: order.shipTo === "DE" ? order.postalFeeCents : 0,
+    de_vat_cents: order.shipTo === "DE" ? order.vatCents : 0,
+    uk_duty_cents: order.shipTo === "GB" ? order.dutyCents : 0,
+    uk_handling_cents: order.shipTo === "GB" ? order.handlingCents : 0,
+    uk_postal_fee_cents: order.shipTo === "GB" ? order.postalFeeCents : 0,
+    uk_vat_cents: order.shipTo === "GB" ? order.vatCents : 0,
     weight_grams: order.grams,
   };
 
@@ -601,15 +673,34 @@ function buildOrderEmail(session) {
       lineCents: li.amount_subtotal ?? 0,
     };
   });
+  const importDutyCents = Number(meta.import_duty_cents ?? meta.de_duty_cents ?? meta.uk_duty_cents) || 0;
+  const importHandlingCents = Number(meta.import_handling_cents ?? meta.de_handling_cents ?? meta.uk_handling_cents) || 0;
+  const importPostalFeeCents =
+    Number(meta.import_postal_fee_cents ?? meta.de_postal_fee_cents ?? meta.uk_postal_fee_cents) || 0;
+  const importVatCents = Number(meta.import_vat_cents ?? meta.de_vat_cents ?? meta.uk_vat_cents) || 0;
+  const legacyGermanyImport =
+    !meta.import_country_label &&
+    (Number(meta.de_duty_cents) > 0 ||
+      Number(meta.de_handling_cents) > 0 ||
+      Number(meta.de_postal_fee_cents) > 0 ||
+      Number(meta.de_vat_cents) > 0);
+  const legacyUkImport =
+    !meta.import_country_label &&
+    (Number(meta.uk_duty_cents) > 0 ||
+      Number(meta.uk_handling_cents) > 0 ||
+      Number(meta.uk_postal_fee_cents) > 0 ||
+      Number(meta.uk_vat_cents) > 0);
+  const importLabel =
+    meta.import_country_label || (legacyGermanyImport ? "Germany" : legacyUkImport ? "United Kingdom" : "Import");
 
   const totals = [
     ["Items subtotal", money(meta.item_total_cents ?? session.amount_subtotal, cur)],
     Number(meta.discount_cents) > 0 ? [`Discount (${meta.discount_code})`, `−${money(meta.discount_cents, cur)}`] : null,
     [isPickup ? "Pickup" : "Postage", money(meta.postage_cents, cur)],
-    Number(meta.de_duty_cents) > 0 ? ["Germany duty", money(meta.de_duty_cents, cur)] : null,
-    Number(meta.de_handling_cents) > 0 ? ["Germany handling", money(meta.de_handling_cents, cur)] : null,
-    Number(meta.de_postal_fee_cents) > 0 ? ["Germany postal fee", money(meta.de_postal_fee_cents, cur)] : null,
-    Number(meta.de_vat_cents) > 0 ? ["Germany VAT", money(meta.de_vat_cents, cur)] : null,
+    importDutyCents > 0 ? [`${importLabel} duty`, money(importDutyCents, cur)] : null,
+    importHandlingCents > 0 ? [`${importLabel} handling`, money(importHandlingCents, cur)] : null,
+    importPostalFeeCents > 0 ? [`${importLabel} postal fee`, money(importPostalFeeCents, cur)] : null,
+    importVatCents > 0 ? [`${importLabel} VAT`, money(importVatCents, cur)] : null,
     ["Total paid", money(session.amount_total, cur)],
   ].filter(Boolean);
 

@@ -1696,22 +1696,22 @@ body.nav-scroll-lock {
   outline-offset: 2px;
 }
 
-.cart-shipping-estimate-row,
-.cart-import-estimate-row,
-.cart-estimated-total-row {
+.cart-shipping-row,
+.cart-import-row,
+.cart-total-row {
   margin: 8px 0 0;
   font-size: 1.05rem;
   color: #374151;
 }
 
-.cart-estimated-total-row {
+.cart-total-row {
   margin-top: 10px;
   font-weight: 500;
 }
 
-.cart-shipping-estimate-row strong,
-.cart-import-estimate-row strong,
-.cart-estimated-total-row strong {
+.cart-shipping-row strong,
+.cart-import-row strong,
+.cart-total-row strong {
   color: #111827;
 }
 
