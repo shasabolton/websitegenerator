@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "notes": "Cart maps ISO country to a zone: AU and NZ have dedicated tiers; Germany, other EU, UK, and Other use the default international postage zone. Only Germany prepays import charges (duty, handling, postal fee, VAT). eurToAud is the ECB reference rate from 26 Oct 2026 (AUD per 1 EUR); update it when the rate moves. handlingEurPerItem applies from handlingFrom.",
+  "version": 3,
+  "notes": "Cart maps ISO country to a zone: AU and NZ have dedicated tiers; Germany, other EU, UK, and Other use the default international postage zone. Germany and the UK prepay import charges (duty, handling, postal fee, VAT). eurToAud is the ECB reference rate from 26 Oct 2026 (AUD per 1 EUR); gbpToAud is the reference rate for UK charge conversion. Update exchange rates when they move. handlingEurPerItem and handlingGbpPerItem apply from handlingFrom.",
   "currency": "AUD",
   "germanyImport": {
     "vatRate": 0.19,
@@ -9,6 +9,14 @@
     "handlingFrom": "2026-11-01",
     "postalFeeEur": 0.5,
     "eurToAud": 1.5927
+  },
+  "ukImport": {
+    "vatRate": 0.2,
+    "dutyGbpPerItem": 3,
+    "handlingGbpPerItem": 2,
+    "handlingFrom": "2026-11-01",
+    "postalFeeGbp": 0.5,
+    "gbpToAud": 2.02
   },
   "rates": [
     {

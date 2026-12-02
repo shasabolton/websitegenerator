@@ -76,7 +76,7 @@
         <option value="NZ">New Zealand</option>
         <option value="DE">Germany</option>
         <option value="__EU__">European Union</option>
-        <option value="GB">United Kingdom</option>
+        <option value="GB">United Kingdom (England, Scotland, Wales and Northern Ireland)</option>
         <option value="__OTHER__">Other countries</option>
       </select>
     </p>
@@ -99,17 +99,20 @@
       />
     </p>
     <p id="cart-buyer-email-message" class="cart-ship-country-message" hidden></p>
-    <p class="cart-shipping-estimate-row">
-      <span id="cart-shipping-estimate-label">Estimated shipping</span>:
-      <strong id="cart-shipping-estimate-amount"></strong>
+    <p class="cart-shipping-row">
+      <span id="cart-shipping-label">Shipping</span>:
+      <strong id="cart-shipping-amount"></strong>
     </p>
-    <p id="cart-import-estimate-row" class="cart-import-estimate-row" hidden>
-      Estimated import charges:
-      <strong id="cart-import-estimate-amount"></strong>
+    <p id="cart-import-row" class="cart-import-row" hidden>
+      Import charges:
+      <strong id="cart-import-amount"></strong>
     </p>
-    <p class="cart-estimated-total-row">
-      Estimated total:
-      <strong id="cart-estimated-total-amount"></strong>
+    <p id="cart-import-details-note" class="cart-landed-cost-note" hidden>
+      Import charges include VAT, duty, handling and postal fees where they apply.
+    </p>
+    <p class="cart-total-row">
+      Total:
+      <strong id="cart-total-amount"></strong>
     </p>
     <p id="cart-checkout-blocked" class="cart-checkout-blocked" hidden>
       Select ship-to country and enter your email above to continue to payment.
@@ -119,7 +122,9 @@
       <p class="cart-checkout-hint">
         You'll pay on Stripe's secure checkout page by card, Apple Pay, Google Pay or Link. Your
         shipping address must be in the <strong>Ship to</strong> region chosen above so the total
-        stays correct. European Union is any EU country except Germany. Pickup has no postage.
+        stays correct. UK covers England, Scotland, Wales and Northern Ireland. Import charges
+        shown in checkout include VAT, duty, handling and postal fees where they apply. European
+        Union is any EU country except Germany. Pickup has no postage.
       </p>
       <button type="button" id="cart-checkout-button" class="cart-checkout-button">Checkout</button>
       <p id="cart-checkout-error" class="cart-checkout-error" hidden role="alert"></p>
@@ -155,11 +160,12 @@
       var buyerEmailEl = document.getElementById("cart-buyer-email");
       var buyerEmailMessageEl = document.getElementById("cart-buyer-email-message");
       var checkoutBlockedEl = document.getElementById("cart-checkout-blocked");
-      var shippingEstimateLabelEl = document.getElementById("cart-shipping-estimate-label");
-      var shippingEstimateEl = document.getElementById("cart-shipping-estimate-amount");
-      var importEstimateRowEl = document.getElementById("cart-import-estimate-row");
-      var importEstimateEl = document.getElementById("cart-import-estimate-amount");
-      var estimatedTotalEl = document.getElementById("cart-estimated-total-amount");
+      var shippingLabelEl = document.getElementById("cart-shipping-label");
+      var shippingAmountEl = document.getElementById("cart-shipping-amount");
+      var importRowEl = document.getElementById("cart-import-row");
+      var importAmountEl = document.getElementById("cart-import-amount");
+      var importDetailsNoteEl = document.getElementById("cart-import-details-note");
+      var totalAmountEl = document.getElementById("cart-total-amount");
       var checkoutSectionEl = document.getElementById("cart-checkout-section");
       var checkoutButtonEl = document.getElementById("cart-checkout-button");
       var checkoutErrorEl = document.getElementById("cart-checkout-error");
@@ -457,6 +463,23 @@
         };
       }
 
+      function ukImportConfig() {
+        var cfg = shippingRatesConfig && shippingRatesConfig.ukImport;
+        function num(value, fallback) {
+          var n = Number(value);
+          return Number.isFinite(n) && n >= 0 ? n : fallback;
+        }
+        var rate = Number(cfg && cfg.gbpToAud);
+        return {
+          vatRate: num(cfg && cfg.vatRate, 0.2),
+          dutyGbpPerItem: num(cfg && cfg.dutyGbpPerItem, 3),
+          handlingGbpPerItem: num(cfg && cfg.handlingGbpPerItem, 2),
+          handlingFrom: String((cfg && cfg.handlingFrom) || "2026-11-01"),
+          postalFeeGbp: num(cfg && cfg.postalFeeGbp, 0.5),
+          gbpToAud: Number.isFinite(rate) && rate > 0 ? rate : 2.02,
+        };
+      }
+
       function resolveShippingZone(countryCode) {
         var cc = String(countryCode || "")
           .trim()
@@ -582,7 +605,7 @@
 
       function showsReceiverPaysNote() {
         var v = getCartShipToSelection();
-        return v === "__EU__" || v === "GB";
+        return v === "__EU__";
       }
 
       function setShipCountryMessage(text, kind) {
@@ -639,13 +662,13 @@
       }
 
       /**
-       * Germany import charges: €3 duty and (from the configured date) €2 handling per cart line,
-       * a €0.50 postal fee per parcel, and 19% VAT on goods after discount + postage + duty.
+       * Prepaid import charges for Germany and the UK. Same-SKU quantity is one item.
        * The checkout worker recalculates the same amounts.
        */
       function cartShipAndImportBreakdown(itemTotal, discountAmount) {
         var postage = roundMoney(cartPostageAmount());
-        if (getCartShipToSelection() !== "DE") {
+        var selection = getCartShipToSelection();
+        if (selection !== "DE" && selection !== "GB") {
           return {
             postage: postage,
             duty: 0,
@@ -656,14 +679,27 @@
             shipAndImport: postage,
           };
         }
-        var cfg = germanyImportConfig();
         var items = (cart.data && cart.data.items ? cart.data.items : []).length;
         var goods = Math.max(0, (Number(itemTotal) || 0) - (Number(discountAmount) || 0));
         var today = new Date().toISOString().slice(0, 10);
-        var duty = roundMoney(cfg.dutyEurPerItem * items * cfg.eurToAud);
-        var handlingPer = today >= cfg.handlingFrom ? cfg.handlingEurPerItem : 0;
-        var handling = roundMoney(handlingPer * items * cfg.eurToAud);
-        var postalFee = roundMoney(cfg.postalFeeEur * cfg.eurToAud);
+        var cfg;
+        var duty;
+        var handlingPer;
+        var handling;
+        var postalFee;
+        if (selection === "DE") {
+          cfg = germanyImportConfig();
+          duty = roundMoney(cfg.dutyEurPerItem * items * cfg.eurToAud);
+          handlingPer = today >= cfg.handlingFrom ? cfg.handlingEurPerItem : 0;
+          handling = roundMoney(handlingPer * items * cfg.eurToAud);
+          postalFee = roundMoney(cfg.postalFeeEur * cfg.eurToAud);
+        } else {
+          cfg = ukImportConfig();
+          duty = roundMoney(cfg.dutyGbpPerItem * items * cfg.gbpToAud);
+          handlingPer = today >= cfg.handlingFrom ? cfg.handlingGbpPerItem : 0;
+          handling = roundMoney(handlingPer * items * cfg.gbpToAud);
+          postalFee = roundMoney(cfg.postalFeeGbp * cfg.gbpToAud);
+        }
         var vat = roundMoney(cfg.vatRate * (goods + postage + duty));
         var importTotal = roundMoney(duty + handling + postalFee + vat);
         return {
@@ -1030,27 +1066,30 @@
         var shipBreakdown = shipSelected
           ? cartShipAndImportBreakdown(subtotal, discountAmount)
           : { postage: 0, importTotal: 0, shipAndImport: 0 };
-        if (shippingEstimateLabelEl) {
-          shippingEstimateLabelEl.textContent =
-            getCartShipToSelection() === "__PICKUP__" ? "Pickup" : "Estimated shipping";
+        if (shippingLabelEl) {
+          shippingLabelEl.textContent =
+            getCartShipToSelection() === "__PICKUP__" ? "Pickup" : "Shipping";
         }
-        if (shippingEstimateEl) {
-          shippingEstimateEl.textContent = shipSelected
+        if (shippingAmountEl) {
+          shippingAmountEl.textContent = shipSelected
             ? formatMoney(shipBreakdown.postage, currency)
             : "\u2014";
         }
-        if (importEstimateRowEl && importEstimateEl) {
+        if (importRowEl && importAmountEl) {
           var showImport = shipSelected && shipBreakdown.importTotal > 0;
-          importEstimateRowEl.hidden = !showImport;
-          importEstimateEl.textContent = showImport
+          importRowEl.hidden = !showImport;
+          importAmountEl.textContent = showImport
             ? formatMoney(shipBreakdown.importTotal, currency)
             : "";
+        }
+        if (importDetailsNoteEl) {
+          importDetailsNoteEl.hidden = !(shipSelected && shipBreakdown.importTotal > 0);
         }
         if (landedCostNoteEl) {
           landedCostNoteEl.hidden = !(shipSelected && showsReceiverPaysNote());
         }
-        if (estimatedTotalEl) {
-          estimatedTotalEl.textContent = shipSelected
+        if (totalAmountEl) {
+          totalAmountEl.textContent = shipSelected
             ? formatMoney(
                 Math.max(0, subtotal - discountAmount) + shipBreakdown.shipAndImport,
                 currency,
