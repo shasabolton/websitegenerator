@@ -6,8 +6,8 @@
  *   STRIPE_WEBHOOK_SECRET   whsec_... from the Stripe webhook endpoint
  *   RESEND_API_KEY          re_... (same Resend account as the newsletter worker)
  * Vars (wrangler.jsonc):
- *   SITE_ORIGIN   https://www.contraptioncart.com (prices/config are read from here).
- *                 Import charge rules are the importCharges list in shippingRates.json.
+ *   SITE_ORIGIN   https://www.contraptioncart.com (success and cancel URLs).
+ *                 The cart sends the priced order. This worker does not reload the catalog.
  *   SHOP_DISPLAY_NAME  name shown on the Stripe Checkout page (the Stripe account is shared)
  *   NOTIFY_TO     order notification recipient
  *   FROM_EMAIL    Resend sender
@@ -20,10 +20,9 @@
 
 const STRIPE_API = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2026-09-30.endive";
-const MAX_BODY_BYTES = 16384;
+const MAX_BODY_BYTES = 65536;
 const MAX_LINES = 50;
 const MAX_QTY_PER_LINE = 99;
-const DEFAULT_UNIT_WEIGHT_KG = 0.25;
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 /** The Stripe account is shared with other sites (e.g. phonebot); their events reach this webhook too. */
 const CHECKOUT_SOURCE = "contraptioncart";
@@ -107,154 +106,35 @@ function money(cents, currency = "AUD") {
   return `${currency} ${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
 }
 
-function toCents(value) {
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
-}
-
-function siteOrigin(env) {
-  return String(env.SITE_ORIGIN || "https://www.contraptioncart.com").replace(/\/+$/, "");
-}
-
-// ---------------------------------------------------------------------------
-// Catalog + pricing (mirrors the cart page so totals match what the buyer saw)
-// ---------------------------------------------------------------------------
-
-async function fetchSiteJson(env, fileName) {
-  const url = `${siteOrigin(env)}/shared-assets/config/${fileName}`;
-  const res = await fetch(url, { cf: { cacheTtl: 60, cacheEverything: true } });
-  if (!res.ok) {
-    throw new Error(`Could not load ${fileName} (${res.status})`);
-  }
-  return res.json();
-}
-
-function splitCommaList(raw) {
-  return String(raw ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function choicePairsFromLineId(lineId) {
-  const s = String(lineId || "").trim();
-  const sep = s.indexOf("::");
-  if (sep < 0) {
-    return [];
-  }
-  const pairs = [];
-  for (const part of s.slice(sep + 2).split("&")) {
-    const eq = part.indexOf("=");
-    if (eq < 0) {
-      continue;
+function readCents(value, label, required = false) {
+  if (value === undefined || value === null || value === "") {
+    if (required) {
+      throw new UserError(label + " could not be read. Refresh the cart and try again.");
     }
-    try {
-      pairs.push([decodeURIComponent(part.slice(0, eq)).trim(), decodeURIComponent(part.slice(eq + 1)).trim()]);
-    } catch {
-      pairs.push([part.slice(0, eq).trim(), part.slice(eq + 1).trim()]);
-    }
-  }
-  return pairs;
-}
-
-/** Base PRICE plus per-axis deltas; throws when a chosen option no longer exists. */
-function priceLineFromRow(row, lineId) {
-  let cents = toCents(row.PRICE);
-  const options = [];
-  const chosen = new Map(choicePairsFromLineId(lineId));
-  for (let i = 1; i <= 2; i += 1) {
-    const axisName = String(row[`VARIATION ${i} NAME`] || "").trim();
-    const values = splitCommaList(row[`VARIATION ${i} VALUES`]);
-    if (!axisName || values.length === 0 || !chosen.has(axisName)) {
-      continue;
-    }
-    const value = chosen.get(axisName);
-    const idx = values.indexOf(value);
-    if (idx < 0) {
-      throw new UserError(
-        `The option "${axisName}: ${value}" is no longer available. Please remove it from your cart and add it again.`,
-        409,
-      );
-    }
-    const delta = parseFloat(String(String(row[`VARIATION ${i} PRICE DELTA`] ?? "").split(",")[idx] ?? "").trim());
-    if (Number.isFinite(delta)) {
-      cents += Math.round(delta * 100);
-    }
-    options.push(`${axisName}: ${value}`);
-  }
-  return { unitCents: Math.max(0, cents), options: options.join("; ") };
-}
-
-function resolveShippingZone(shippingRates, countryCode) {
-  const zones = Array.isArray(shippingRates?.rates) ? shippingRates.rates : [];
-  let fallback = null;
-  for (const zone of zones) {
-    if (zone?.default === true) {
-      fallback = zone;
-    }
-    if (Array.isArray(zone?.countryCodes) && zone.countryCodes.includes(countryCode)) {
-      return zone;
-    }
-  }
-  return fallback;
-}
-
-function postageCents(shippingRates, countryCode, grams) {
-  const tiers = resolveShippingZone(shippingRates, countryCode)?.rates;
-  if (!Array.isArray(tiers) || tiers.length === 0) {
     return 0;
   }
-  const sorted = tiers.slice().sort((a, b) => (Number(a.weight) || 0) - (Number(b.weight) || 0));
-  const tier = sorted.find((t) => grams <= (Number(t.weight) || 0)) || sorted[sorted.length - 1];
-  return toCents(tier.price);
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 100000000) {
+    throw new UserError(label + " could not be read. Refresh the cart and try again.");
+  }
+  return Math.round(n);
 }
 
-/** Same rules as shared-assets/script/discountCodes.js evaluateDiscount, in cents. */
-function evaluateDiscount(discountConfig, codeInput, lines) {
-  const code = String(codeInput ?? "").trim().toUpperCase();
-  if (!code) {
-    return null;
-  }
-  const def = (Array.isArray(discountConfig?.codes) ? discountConfig.codes : []).find(
-    (entry) => entry && entry.active !== false && String(entry.code ?? "").trim().toUpperCase() === code,
-  );
-  if (!def) {
-    throw new UserError("Your discount code is no longer valid. Please remove it and try again.", 409);
-  }
-  const type = String(def.type ?? "").trim().toLowerCase();
-  const value = Number(def.value);
-  if ((type !== "percent" && type !== "fixed") || !Number.isFinite(value) || value < 0 || (type === "percent" && value > 100)) {
-    throw new UserError("Your discount code could not be applied. Please remove it and try again.", 409);
-  }
-  const skus = Array.isArray(def.skus) && def.skus.length > 0 ? new Set(def.skus.map((s) => String(s).trim())) : null;
-  const eligible = skus ? lines.filter((l) => skus.has(l.sku)) : lines;
-  const eligibleCents = eligible.reduce((sum, l) => sum + l.unitCents * l.quantity, 0);
-  const eligibleQty = eligible.reduce((sum, l) => sum + l.quantity, 0);
-  const minSubtotal = Number(def.minSubtotal);
-  const minQuantity = Number(def.minQuantity);
-  if (
-    eligible.length === 0 ||
-    (Number.isFinite(minSubtotal) && minSubtotal > 0 && eligibleCents < Math.round(minSubtotal * 100)) ||
-    (Number.isFinite(minQuantity) && minQuantity > 0 && eligibleQty < minQuantity)
-  ) {
-    throw new UserError("Your discount code no longer applies to this cart. Please remove it and try again.", 409);
-  }
-  let amountCents = type === "percent" ? Math.round((eligibleCents * value) / 100) : Math.round(value * 100);
-  amountCents = Math.min(amountCents, eligibleCents);
-  if (amountCents <= 0) {
-    return null;
-  }
-  const label = type === "percent" ? `${code} (${value}% off)` : code;
-  return { code, label, amountCents };
+function clip(value, max) {
+  return String(value ?? "").trim().slice(0, max);
 }
 
-async function priceCart(env, payload) {
-  const shipTo = String(payload.shipTo ?? "").trim();
+/**
+ * The cart has already priced the order in AUD cents.
+ * Stripe is charged those amounts. Ship-to still selects the allowed address countries.
+ */
+function orderFromClient(payload) {
+  const shipTo = clip(payload.shipTo, 40);
   const shipToDef = SHIP_TO[shipTo];
   if (!shipToDef) {
     throw new UserError("Select a ship-to country before checking out.");
   }
-  const email = String(payload.email ?? "").trim();
+  const email = clip(payload.email, 254);
   if (!isValidEmail(email)) {
     throw new UserError("Enter a valid email address before checking out.");
   }
@@ -266,188 +146,59 @@ async function priceCart(env, payload) {
     throw new UserError("Too many lines in the cart.");
   }
 
-  const [productData, shippingRates, discountConfig] = await Promise.all([
-    fetchSiteJson(env, "productData.json"),
-    fetchSiteJson(env, "shippingRates.json"),
-    fetchSiteJson(env, "discountCodes.json"),
-  ]);
-  const products = Array.isArray(productData?.products) ? productData.products : [];
-  const currency = String(shippingRates?.currency || "AUD").trim().toUpperCase() || "AUD";
-
   const lines = rawItems.map((raw) => {
-    const sku = String(raw?.sku ?? "").trim();
-    const row = products.find((p) => p && String(p.SKU ?? "").trim() === sku);
-    if (!row) {
-      throw new UserError(`"${sku || "An item"}" is no longer available. Please remove it from your cart.`, 409);
-    }
+    const sku = clip(raw?.sku, 80);
+    const title = clip(raw?.title, 250) || sku || "Item";
     const quantity = Math.min(MAX_QTY_PER_LINE, Math.max(1, Math.floor(Number(raw?.quantity)) || 1));
-    const { unitCents, options } = priceLineFromRow(row, raw?.lineId);
-    const weight = parseFloat(String(row.WEIGHT_KG ?? ""));
-    const image = String(row.IMAGE1 || "").trim();
+    const image = clip(raw?.image, 500);
     return {
       sku,
-      title: String(row.SHORT_TITLE || "").trim() || String(row.TITLE || "").trim() || sku,
-      options,
+      title,
+      options: clip(raw?.options, 500),
       quantity,
-      unitCents,
-      unitWeightKg: Number.isFinite(weight) && weight >= 0 ? weight : DEFAULT_UNIT_WEIGHT_KG,
+      unitCents: readCents(raw?.unitCents, "An item price", true),
       image: /^https:\/\//i.test(image) ? image : "",
     };
   });
 
-  const itemTotalCents = lines.reduce((sum, l) => sum + l.unitCents * l.quantity, 0);
-  const grams = Math.ceil(lines.reduce((sum, l) => sum + l.unitWeightKg * l.quantity, 0) * 1000);
-  const discount = evaluateDiscount(discountConfig, payload.discountCode, lines);
-  const discountCents = discount ? discount.amountCents : 0;
-  const postage = shipToDef.pickup ? 0 : postageCents(shippingRates, shipToDef.postageCountry, grams);
-
-  const imports = importChargeCents(
-    shippingRates,
-    shipTo,
-    itemTotalCents - discountCents,
-    postage,
-    lines,
-  );
+  const itemTotalCents = lines.reduce((sum, line) => sum + line.unitCents * line.quantity, 0);
+  const discountCents = Math.min(readCents(payload.discountCents, "The discount"), itemTotalCents);
+  const discountCode = clip(payload.discountCode, 40);
+  const discountLabel = clip(payload.discountLabel, 40) || discountCode;
+  const discount =
+    discountCents > 0 && discountCode
+      ? { code: discountCode, label: discountLabel || discountCode, amountCents: discountCents }
+      : null;
+  const postageCents = shipToDef.pickup ? 0 : readCents(payload.postageCents, "Postage");
+  const dutyCents = readCents(payload.dutyCents, "Duty");
+  const handlingCents = readCents(payload.handlingCents, "Handling");
+  const postalFeeCents = readCents(payload.postalFeeCents, "The postal fee");
+  const vatCents = readCents(payload.vatCents, "VAT");
+  const grams = Math.max(0, Math.min(1000000, Math.floor(Number(payload.weightGrams)) || 0));
 
   return {
     shipTo,
     shipToDef,
     email,
-    currency,
+    currency: "AUD",
     lines,
     grams,
     itemTotalCents,
     discount,
-    discountCents,
-    postageCents: postage,
-    importCountryLabel: imports.countryLabel,
-    importDescription: imports.description,
-    dutyCents: imports.dutyCents,
-    handlingCents: imports.handlingCents,
-    postalFeeCents: imports.postalFeeCents,
-    vatCents: imports.vatCents,
-    totalCents:
-      itemTotalCents -
-      discountCents +
-      postage +
-      imports.dutyCents +
-      imports.handlingCents +
-      imports.postalFeeCents +
-      imports.vatCents,
-  };
-}
-
-function zeroImportCents() {
-  return {
-    countryLabel: "",
-    description: "",
-    dutyCents: 0,
-    handlingCents: 0,
-    postalFeeCents: 0,
-    vatCents: 0,
-  };
-}
-
-function nonNegNumber(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-
-function positiveRate(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-}
-
-/**
- * Prepaid import charges from shippingRates.json importCharges.
- * The cart page applies the same list. Amounts are AUD cents.
- * Until importCharges is published, germanyImport / ukImport still apply.
- */
-function importChargeCents(shippingRates, shipTo, goodsCents, postageCentsAmount, lines) {
-  const rule = importChargeRules(shippingRates).find((entry) => importRuleMatches(entry, shipTo));
-  if (!rule) {
-    return zeroImportCents();
-  }
-  return applyImportRule(rule, goodsCents, postageCentsAmount, lines);
-}
-
-function importChargeRules(shippingRates) {
-  if (Array.isArray(shippingRates?.importCharges)) {
-    return shippingRates.importCharges;
-  }
-  const de = shippingRates?.germanyImport || {};
-  const uk = shippingRates?.ukImport || {};
-  return [
-    {
-      shipTo: ["DE"],
-      countryLabel: "Germany",
-      description: "VAT, duty, handling and postal fee",
-      toAud: positiveRate(de.eurToAud, 1.5927),
-      count: "lines",
-      dutyPerItem: nonNegNumber(de.dutyEurPerItem, 3),
-      handlingPerItem: nonNegNumber(de.handlingEurPerItem, 2),
-      handlingFrom: String(de.handlingFrom || "2026-11-01"),
-      postalFee: nonNegNumber(de.postalFeeEur, 0.5),
-      vatRate: nonNegNumber(de.vatRate, 0.19),
-      vatBase: ["goods", "postage", "duty"],
-    },
-    {
-      shipTo: ["GB"],
-      countryLabel: "United Kingdom",
-      description: "VAT, duty, handling and postal fee",
-      toAud: positiveRate(uk.gbpToAud, 2.02),
-      count: "lines",
-      dutyPerItem: nonNegNumber(uk.dutyGbpPerItem, 3),
-      handlingPerItem: nonNegNumber(uk.handlingGbpPerItem, 2),
-      handlingFrom: String(uk.handlingFrom || "2026-11-01"),
-      postalFee: nonNegNumber(uk.postalFeeGbp, 0.5),
-      vatRate: nonNegNumber(uk.vatRate, 0.2),
-      vatBase: ["goods", "postage", "duty"],
-    },
-  ];
-}
-
-function importRuleMatches(rule, shipTo) {
-  const keys = Array.isArray(rule?.shipTo) ? rule.shipTo : [rule?.shipTo];
-  return keys.some((key) => String(key ?? "").trim() === shipTo);
-}
-
-function importItemCount(rule, lines) {
-  const rows = Array.isArray(lines) ? lines : [];
-  if (rule?.count === "quantity") {
-    return rows.reduce((sum, line) => sum + Math.max(0, Math.floor(Number(line?.quantity)) || 0), 0);
-  }
-  return rows.length;
-}
-
-function applyImportRule(rule, goodsCents, postageCentsAmount, lines) {
-  const toAud = positiveRate(rule.toAud, 1);
-  const count = importItemCount(rule, lines);
-  const today = new Date().toISOString().slice(0, 10);
-  const handlingFrom = String(rule.handlingFrom || "").trim();
-  const handlingPer = !handlingFrom || today >= handlingFrom ? nonNegNumber(rule.handlingPerItem, 0) : 0;
-  const audCents = (foreignAmount) => Math.round(Math.max(0, Number(foreignAmount) || 0) * toAud * 100);
-  const dutyCents = audCents(nonNegNumber(rule.dutyPerItem, 0) * count);
-  const handlingCents = audCents(handlingPer * count);
-  const postalFeeCents = audCents(nonNegNumber(rule.postalFee, 0));
-  const parts = {
-    goods: goodsCents,
-    postage: postageCentsAmount,
-    duty: dutyCents,
-    handling: handlingCents,
-    postalFee: postalFeeCents,
-  };
-  const vatBase = Array.isArray(rule.vatBase) && rule.vatBase.length ? rule.vatBase : ["goods", "postage", "duty"];
-  const vatBaseCents = vatBase.reduce((sum, key) => sum + (parts[key] || 0), 0);
-  const vatCents = Math.round(nonNegNumber(rule.vatRate, 0) * vatBaseCents);
-  return {
-    countryLabel: String(rule.countryLabel || "").trim(),
-    description: String(rule.description || "VAT, duty, handling and postal fee").trim(),
+    discountCents: discount ? discountCents : 0,
+    postageCents,
+    importCountryLabel: clip(payload.importCountryLabel, 80),
+    importDescription: clip(payload.importDescription, 120),
     dutyCents,
     handlingCents,
     postalFeeCents,
     vatCents,
+    totalCents: itemTotalCents - (discount ? discountCents : 0) + postageCents + dutyCents + handlingCents + postalFeeCents + vatCents,
   };
+}
+
+function siteOrigin(env) {
+  return String(env.SITE_ORIGIN || "https://www.contraptioncart.com").replace(/\/+$/, "");
 }
 
 // ---------------------------------------------------------------------------
@@ -903,7 +654,7 @@ async function handleCreateSession(request, env) {
     return jsonResponse(400, { error: "Invalid request" });
   }
   try {
-    const order = await priceCart(env, payload || {});
+    const order = orderFromClient(payload || {});
     const session = await createCheckoutSession(env, order);
     return jsonResponse(200, { url: session.url, id: session.id, totalCents: order.totalCents });
   } catch (err) {

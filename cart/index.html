@@ -695,14 +695,29 @@ window.siteCart = new ShoppingCart("Contraption Cart");
         return Math.round(Math.max(0, Number(n) || 0) * 100) / 100;
       }
 
+      function moneyToCents(amount) {
+        return Math.round(Math.max(0, Number(amount) || 0) * 100);
+      }
+
       function nonNeg(value, fallback) {
         var n = Number(value);
         return Number.isFinite(n) && n >= 0 ? n : fallback;
       }
 
-      function positiveRate(value, fallback) {
-        var n = Number(value);
-        return Number.isFinite(n) && n > 0 ? n : fallback;
+      /** Live AUD per 1 unit of the charge currency. Missing rate counts as 1. */
+      function importToAud(rule) {
+        var code = String((rule && rule.currency) || "").trim().toUpperCase();
+        if (!code || code === "AUD") {
+          return 1;
+        }
+        var dc = window.siteDisplayCurrency;
+        if (dc && typeof dc.audPerUnit === "function") {
+          var rate = Number(dc.audPerUnit(code));
+          if (Number.isFinite(rate) && rate > 0) {
+            return rate;
+          }
+        }
+        return 1;
       }
 
       function legacyImportRules() {
@@ -711,7 +726,9 @@ window.siteCart = new ShoppingCart("Contraption Cart");
         return [
           {
             shipTo: ["DE"],
-            toAud: positiveRate(de.eurToAud, 1.5927),
+            countryLabel: "Germany",
+            description: "VAT, duty, handling and postal fee",
+            currency: "EUR",
             count: "lines",
             dutyPerItem: nonNeg(de.dutyEurPerItem, 3),
             handlingPerItem: nonNeg(de.handlingEurPerItem, 2),
@@ -722,12 +739,14 @@ window.siteCart = new ShoppingCart("Contraption Cart");
           },
           {
             shipTo: ["GB"],
-            toAud: positiveRate(uk.gbpToAud, 2.02),
+            countryLabel: "United Kingdom",
+            description: "VAT and handling",
+            currency: "GBP",
             count: "lines",
-            dutyPerItem: nonNeg(uk.dutyGbpPerItem, 3),
+            dutyPerItem: nonNeg(uk.dutyGbpPerItem, 0),
             handlingPerItem: nonNeg(uk.handlingGbpPerItem, 2),
             handlingFrom: String(uk.handlingFrom || "2026-11-01"),
-            postalFee: nonNeg(uk.postalFeeGbp, 0.5),
+            postalFee: nonNeg(uk.postalFeeGbp, 0),
             vatRate: nonNeg(uk.vatRate, 0.2),
             vatBase: ["goods", "postage", "duty"],
           },
@@ -958,7 +977,8 @@ window.siteCart = new ShoppingCart("Contraption Cart");
 
       /**
        * Prepaid import charges from shippingRates.json importCharges.
-       * The checkout worker applies the same list. count "lines" is one charge per cart line.
+       * Foreign amounts convert with the live display rate (1 when that rate is missing).
+       * Checkout sends these AUD amounts to the worker.
        */
       function cartShipAndImportBreakdown(itemTotal, discountAmount) {
         var postage = roundMoney(cartPostageAmount());
@@ -984,9 +1004,10 @@ window.siteCart = new ShoppingCart("Contraption Cart");
         var handlingFrom = String(rule.handlingFrom || "").trim();
         var handlingPer =
           !handlingFrom || today >= handlingFrom ? nonNeg(rule.handlingPerItem, 0) : 0;
-        var dutyCents = centsFromForeign(nonNeg(rule.dutyPerItem, 0) * count, rule.toAud);
-        var handlingCents = centsFromForeign(handlingPer * count, rule.toAud);
-        var postalFeeCents = centsFromForeign(nonNeg(rule.postalFee, 0), rule.toAud);
+        var toAud = importToAud(rule);
+        var dutyCents = centsFromForeign(nonNeg(rule.dutyPerItem, 0) * count, toAud);
+        var handlingCents = centsFromForeign(handlingPer * count, toAud);
+        var postalFeeCents = centsFromForeign(nonNeg(rule.postalFee, 0), toAud);
         var parts = {
           goods: goodsCents,
           postage: postageCents,
@@ -1114,18 +1135,34 @@ window.siteCart = new ShoppingCart("Contraption Cart");
           }
           return;
         }
+        var dc = window.siteDisplayCurrency;
+        var ready = dc && typeof dc.init === "function" ? dc.init() : Promise.resolve();
+        setCheckoutError("");
+        setCheckoutBusy(true);
+        Promise.resolve(ready).then(submitPricedCheckout, submitPricedCheckout);
+      }
+
+      function submitPricedCheckout() {
+        var discountResult = evaluateAppliedDiscount();
+        var discountAmount = discountResult.ok ? discountResult.amount : 0;
+        var subtotal = cartSubtotal();
+        var breakdown = cartShipAndImportBreakdown(subtotal, discountAmount);
+        var rule = importRuleForSelection(getCartShipToSelection());
         var items = (cart.data.items || []).map(function (line) {
+          var image = String(line.imageUrl || "").trim();
           return {
             sku: String(line.sku || "").trim(),
             lineId: String(line.lineId || "").trim(),
+            title: String(line.title || "").trim(),
+            options: String(line.variationSummary || "").trim(),
             quantity: Math.max(1, Math.floor(Number(line.quantity)) || 1),
+            unitCents: moneyToCents(line.unitPrice),
+            image: /^https:\/\//i.test(image) ? image : "",
           };
         });
         if (window.siteAnalytics?.beginCheckout) {
           window.siteAnalytics.beginCheckout(cart.data.items || [], checkoutTotalEstimate());
         }
-        setCheckoutError("");
-        setCheckoutBusy(true);
         fetch(resolveCheckoutApiBase() + "/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1133,7 +1170,17 @@ window.siteCart = new ShoppingCart("Contraption Cart");
             items: items,
             shipTo: getCartShipToSelection(),
             email: getCartBuyerEmail(),
-            discountCode: getAppliedDiscountCode(),
+            discountCode: discountResult.ok ? discountResult.code || "" : "",
+            discountLabel: discountResult.ok ? discountResult.label || discountResult.code || "" : "",
+            discountCents: moneyToCents(discountAmount),
+            postageCents: moneyToCents(breakdown.postage),
+            dutyCents: moneyToCents(breakdown.duty),
+            handlingCents: moneyToCents(breakdown.handling),
+            postalFeeCents: moneyToCents(breakdown.postalFee),
+            vatCents: moneyToCents(breakdown.vat),
+            importCountryLabel: rule ? String(rule.countryLabel || "") : "",
+            importDescription: rule ? String(rule.description || "") : "",
+            weightGrams: cartWeightGrams(),
           }),
         })
           .then(function (res) {

@@ -255,6 +255,24 @@
     return cur + " " + amountStr;
   }
 
+  /**
+   * AUD per 1 unit of currencyCode. Frankfurter quotes that currency per 1 AUD.
+   * A missing rate is treated as 1.
+   */
+  function audPerUnit(currencyCode) {
+    const code = String(currencyCode || "")
+      .trim()
+      .toUpperCase();
+    if (!code || code === BASE_CURRENCY) {
+      return 1;
+    }
+    const foreignPerAud = Number(rates[code]);
+    if (!Number.isFinite(foreignPerAud) || foreignPerAud <= 0) {
+      return 1;
+    }
+    return 1 / foreignPerAud;
+  }
+
   function convert(amountAud) {
     const n = Number(amountAud);
     if (!Number.isFinite(n)) {
@@ -401,6 +419,7 @@
     format,
     formatWithCode,
     convert,
+    audPerUnit,
     setDisplayCurrency,
     getDisplayCurrency,
     getBaseCurrency,
