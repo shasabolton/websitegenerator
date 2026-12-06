@@ -266,7 +266,9 @@
       "CATEGORY": "automata",
       "SHORT_TITLE": "Animatronic Talking Head Kit",
       "SLUG": "",
-      "REDIRECTS": [],
+      "REDIRECTS": [
+        "shop/talking-head"
+      ],
       "LINKS": [
         {
           "text": "tutorial videos",
