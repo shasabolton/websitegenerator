@@ -840,7 +840,7 @@ function readCurrentFormValues(form) {
   return values;
 }
 
-const PRODUCT_VIDEO_COLUMN_KEYS = ["VIDEO1", "VIDEO3", "ETSY_VIDEO1", "ETSY_VIDEO2", "ETSY_VIDEO3"];
+const PRODUCT_VIDEO_COLUMN_KEYS = ["VIDEO1", "VIDEO2", "ETSY_VIDEO1", "ETSY_VIDEO2", "ETSY_VIDEO3"];
 
 function collectProductVideoUrls(row) {
   const seen = new Set();

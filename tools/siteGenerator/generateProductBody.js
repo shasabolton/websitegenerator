@@ -186,6 +186,20 @@ function resolveProductPrimaryVideoUrl(row) {
   return String(row.VIDEO_1 ?? "").trim();
 }
 
+/** VIDEO1, then VIDEO2 when it is a different URL. A lone VIDEO2 is the only entry. */
+function collectProductCarouselVideoUrls(row) {
+  const primary = resolveProductPrimaryVideoUrl(row);
+  const secondary = String(row?.VIDEO2 ?? row?.VIDEO3 ?? "").trim();
+  const urls = [];
+  if (primary) {
+    urls.push(primary);
+  }
+  if (secondary && secondary !== primary) {
+    urls.push(secondary);
+  }
+  return urls;
+}
+
 /**
  * @param {string} raw
  * @returns {string | null} YouTube video id
@@ -233,6 +247,8 @@ function parseYoutubeVideoId(raw) {
 function buildCarouselSlidesHtml(items, productTitleRaw) {
   const altBase = productTitleRaw || "Product";
   const n = items.length;
+  const videoCount = items.filter((item) => item.kind === "video").length;
+  let videoIndex = 0;
   return items
     .map((item, index) => {
       const active = index === 0 ? " is-active" : "";
@@ -248,7 +264,9 @@ function buildCarouselSlidesHtml(items, productTitleRaw) {
   <img class="image-carousel-slide-img" src="${safeUrl}" alt="${alt}" loading="${loading}"${fetchPriority} />
 </figure>`;
       }
-      const videoTitle = escapeHtml(`${altBase} — product video`);
+      videoIndex += 1;
+      const videoLabel = videoCount > 1 ? `product video ${videoIndex}` : "product video";
+      const videoTitle = escapeHtml(`${altBase} — ${videoLabel}`);
       const embedSrc = escapeHtml(`${item.embedUrl}?rel=0&enablejsapi=1`);
       return `<figure class="image-carousel-slide image-carousel-slide--video${active}" data-carousel-index="${index}" data-carousel-slide-kind="video" ${hidden}>
   <div class="image-carousel-video-wrap">
@@ -429,19 +447,27 @@ async function generateProductBody(ctx) {
   const description = String(row.DESCRIPTION || "").trim();
   const titleEsc = escapeHtml(title);
   const images = window.productData.collectProductImageUrls(row);
-  const primaryVideoUrl = resolveProductPrimaryVideoUrl(row);
-  const youtubeId = parseYoutubeVideoId(primaryVideoUrl);
   /** @type {CarouselItem[]} */
   const carouselItems = images.map((url) => ({ kind: "image", url }));
-  if (youtubeId) {
-    const watchUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
-    const embedUrl = `https://www.youtube.com/embed/${youtubeId}`;
-    const thumbUrl = `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg`;
-    const videoItem = { kind: "video", videoId: youtubeId, watchUrl, embedUrl, thumbUrl };
+  const videoItems = [];
+  for (const videoUrl of collectProductCarouselVideoUrls(row)) {
+    const youtubeId = parseYoutubeVideoId(videoUrl);
+    if (!youtubeId) {
+      continue;
+    }
+    videoItems.push({
+      kind: "video",
+      videoId: youtubeId,
+      watchUrl: `https://www.youtube.com/watch?v=${youtubeId}`,
+      embedUrl: `https://www.youtube.com/embed/${youtubeId}`,
+      thumbUrl: `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg`,
+    });
+  }
+  if (videoItems.length) {
     if (carouselItems.length > 0) {
-      carouselItems.splice(1, 0, videoItem);
+      carouselItems.splice(1, 0, ...videoItems);
     } else {
-      carouselItems.push(videoItem);
+      carouselItems.push(...videoItems);
     }
   }
 
@@ -547,6 +573,7 @@ window.generateProductBody = {
   buildProductThumbRowHtml,
   resolveThumbProductsBySlugs,
   parseYoutubeVideoId,
+  collectProductCarouselVideoUrls,
   buildImageCarouselHtml,
   buildCarouselSlidesHtml,
   buildCarouselThumbsHtml,

@@ -1,5 +1,5 @@
 /**
- * Refresh shared-assets/config/youtubeUploadDates.json from product VIDEO1 URLs.
+ * Refresh shared-assets/config/youtubeUploadDates.json from product VIDEO1 and VIDEO2 URLs.
  *
  * Prefer YouTube Data API when YOUTUBE_API_KEY is set; otherwise scrape the
  * watch page for itemprop=uploadDate (same value Google expects).
@@ -49,10 +49,15 @@ function collectVideoIds(productData) {
   const ids = new Set();
   const products = Array.isArray(productData?.products) ? productData.products : [];
   for (const row of products) {
-    const url = String(row?.VIDEO1 ?? row?.video01 ?? row?.VIDEO_1 ?? "").trim();
-    const id = parseYoutubeVideoId(url);
-    if (id) {
-      ids.add(id);
+    const urls = [
+      String(row?.VIDEO1 ?? row?.video01 ?? row?.VIDEO_1 ?? "").trim(),
+      String(row?.VIDEO2 ?? row?.VIDEO3 ?? "").trim(),
+    ];
+    for (const url of urls) {
+      const id = parseYoutubeVideoId(url);
+      if (id) {
+        ids.add(id);
+      }
     }
   }
   return [...ids].sort();
@@ -138,7 +143,7 @@ async function fetchViaScrape(ids) {
 async function main() {
   const productData = JSON.parse(fs.readFileSync(productPath, "utf8"));
   const ids = collectVideoIds(productData);
-  console.log(`Found ${ids.length} unique VIDEO1 YouTube ids.`);
+  console.log(`Found ${ids.length} unique product video YouTube ids.`);
 
   let existing = {};
   if (fs.existsSync(outPath)) {

@@ -241,8 +241,9 @@ function buildProductSettingsHtml(row, pagePath) {
       <input id="product-edit-etsy" type="text" name="ETSY_LISTING_URL" value="${escapeAttr(String(row.ETSY_LISTING_URL || ""))}" />
     </div>
     <div class="content-edit-field content-edit-field--wide">
-      <label for="product-edit-video3">Video 3 URL</label>
-      <input id="product-edit-video3" type="text" name="VIDEO3" value="${escapeAttr(String(row.VIDEO3 || ""))}" />
+      <label for="product-edit-video2">Video 2 URL</label>
+      <input id="product-edit-video2" type="text" name="VIDEO2" value="${escapeAttr(String(row.VIDEO2 || row.VIDEO3 || ""))}" />
+      <p class="content-edit-field-hint">Optional second YouTube video. It appears in the product carousel right after the first video.</p>
     </div>
     <div class="content-edit-field content-edit-field--wide">
       <label for="product-edit-etsy-video1">Etsy video 1 URL</label>
@@ -342,7 +343,6 @@ function collectProductRowFromForm(form) {
   base.TAGS = get("TAGS");
   base.LEGACY_SHOP_URL = get("LEGACY_SHOP_URL");
   base.ETSY_LISTING_URL = get("ETSY_LISTING_URL");
-  base.VIDEO3 = get("VIDEO3");
   base.ETSY_VIDEO1 = get("ETSY_VIDEO1");
   base.ETSY_VIDEO2 = get("ETSY_VIDEO2");
   base.ETSY_VIDEO3 = get("ETSY_VIDEO3");
@@ -362,8 +362,24 @@ function collectProductRowFromForm(form) {
   if (!carouselApi || !mapApi) {
     throw new Error("Carousel editor modules must be loaded before product editor.");
   }
-  const items = carouselApi.sanitizeCarouselItemsForSave(carouselApi.getCarouselItemsFromEditor(form));
-  return mapApi.carouselItemsToProductRow(items, base);
+  const video2FromField = get("VIDEO2");
+  const initialVideo2 = String(state.productRow.VIDEO2 ?? state.productRow.VIDEO3 ?? "").trim();
+  const fieldWasEdited = video2FromField !== initialVideo2;
+  let items = carouselApi.sanitizeCarouselItemsForSave(carouselApi.getCarouselItemsFromEditor(form));
+  if (fieldWasEdited && initialVideo2 && typeof mapApi.videoUrlFromCarouselItem === "function") {
+    items = items.filter((item) => {
+      if (String(item?.kind || "").toLowerCase() !== "video") {
+        return true;
+      }
+      return mapApi.videoUrlFromCarouselItem(item) !== initialVideo2;
+    });
+  }
+  const row = mapApi.carouselItemsToProductRow(items, base);
+  if (fieldWasEdited) {
+    row.VIDEO2 = video2FromField;
+  }
+  delete row.VIDEO3;
+  return row;
 }
 
 function ensureStylesheet(href, options) {
@@ -427,7 +443,7 @@ ${footerHtml}`;
   const linksMount = form?.querySelector("[data-product-links-mount]");
   const carouselItems = window.productCarouselMap.productRowToCarouselItems(row);
   if (form && mount && window.carouselEditor?.mountCarouselEditor) {
-    window.carouselEditor.mountCarouselEditor(mount, form, carouselItems, "Product images & video");
+    window.carouselEditor.mountCarouselEditor(mount, form, carouselItems, "Product images & videos");
   }
   const parseLinks = window.productData?.parseProductLinksList;
   const linkItems = typeof parseLinks === "function" ? parseLinks(row.LINKS) : [];

@@ -312,12 +312,28 @@ function resolveProductPrimaryVideoUrl(row) {
   return String(row?.VIDEO_1 ?? "").trim();
 }
 
-async function buildVideoObject(row, title, description, siteOrigin) {
+function collectProductVideoUrls(row) {
+  const collect = window.generateProductBody?.collectProductCarouselVideoUrls;
+  if (typeof collect === "function") {
+    return collect(row);
+  }
+  const primary = resolveProductPrimaryVideoUrl(row);
+  const secondary = String(row?.VIDEO2 ?? row?.VIDEO3 ?? "").trim();
+  const urls = [];
+  if (primary) {
+    urls.push(primary);
+  }
+  if (secondary && secondary !== primary) {
+    urls.push(secondary);
+  }
+  return urls;
+}
+
+async function buildVideoObject(videoUrl, title, description) {
   const parseYoutubeVideoId = window.generateProductBody?.parseYoutubeVideoId;
   if (typeof parseYoutubeVideoId !== "function") {
     return null;
   }
-  const videoUrl = resolveProductPrimaryVideoUrl(row);
   const videoId = parseYoutubeVideoId(videoUrl);
   if (!videoId) {
     return null;
@@ -340,6 +356,19 @@ async function buildVideoObject(row, title, description, siteOrigin) {
     embedUrl,
     url: watchUrl,
   });
+}
+
+async function buildProductVideoObjects(row, title, description) {
+  const urls = collectProductVideoUrls(row);
+  const objects = [];
+  for (let i = 0; i < urls.length; i += 1) {
+    const name = urls.length > 1 ? `${title} — video ${i + 1}` : title;
+    const node = await buildVideoObject(urls[i], name, description);
+    if (node) {
+      objects.push(node);
+    }
+  }
+  return objects;
 }
 
 function buildProductNode(row, catalog, shopData, siteOrigin, homePageHref, categoryName) {
@@ -710,7 +739,9 @@ async function buildForPage(input) {
         }),
       );
       graph.push(buildProductNode(row, seoContext.catalogProducts || [], shopData, siteOrigin, homePageHref, categoryName));
-      graph.push(await buildVideoObject(row, title, description, siteOrigin));
+      for (const videoNode of await buildProductVideoObjects(row, title, description)) {
+        graph.push(videoNode);
+      }
       graph.push(buildBreadcrumbList(crumbs, siteOrigin, homePageHref));
       ogType = "product";
       const collectImages = window.productData?.collectProductImageUrls;

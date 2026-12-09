@@ -1,6 +1,6 @@
 /**
- * Maps product catalog rows (IMAGE1–IMAGE10, VIDEO1) ↔ carousel editor items.
- * Product page generator keeps VIDEO1 as the second carousel slide when present.
+ * Maps product catalog rows (IMAGE1–IMAGE10, VIDEO1, VIDEO2) ↔ carousel editor items.
+ * Product pages place VIDEO1, then VIDEO2, immediately after the first image.
  */
 (function () {
   function getYoutubeParser() {
@@ -28,6 +28,55 @@
     };
   }
 
+  function isVideoItem(item) {
+    return String(item?.kind || "").trim().toLowerCase() === "video";
+  }
+
+  function videoUrlFromCarouselItem(item) {
+    const fromUrl = String(item?.url || "").trim();
+    if (fromUrl) {
+      return fromUrl;
+    }
+    const fromId = String(item?.videoId || "").trim();
+    if (fromId) {
+      return `https://www.youtube.com/watch?v=${fromId}`;
+    }
+    return "";
+  }
+
+  function catalogVideoUrls(row) {
+    const primary = String(row?.VIDEO1 ?? row?.video01 ?? "").trim() || String(row?.VIDEO_1 ?? "").trim();
+    const secondary = String(row?.VIDEO2 ?? row?.VIDEO3 ?? "").trim();
+    const urls = [];
+    if (primary) {
+      urls.push(primary);
+    }
+    if (secondary && secondary !== primary) {
+      urls.push(secondary);
+    }
+    return urls;
+  }
+
+  /**
+   * VIDEO1 then VIDEO2 sit immediately after the first image.
+   * @param {object[]} images
+   * @param {object[]} videos
+   * @returns {object[]}
+   */
+  function placeVideosAfterFirstImage(images, videos) {
+    const items = Array.isArray(images) ? images.slice() : [];
+    const clips = (Array.isArray(videos) ? videos : []).filter(Boolean).slice(0, 2);
+    if (!clips.length) {
+      return items;
+    }
+    if (items.length) {
+      items.splice(1, 0, ...clips);
+    } else {
+      items.push(...clips);
+    }
+    return items;
+  }
+
   /**
    * Build carousel items from a product row (matches generateProductBody order).
    * @param {object} row
@@ -36,49 +85,42 @@
   function productRowToCarouselItems(row) {
     const collectImages = window.productData?.collectProductImageUrls;
     const imageUrls = typeof collectImages === "function" ? collectImages(row) : [];
-    const items = imageUrls.map((url) => normalizeImageItem(url));
-
-    const videoUrl = String(row?.VIDEO1 ?? row?.video01 ?? "").trim() || String(row?.VIDEO_1 ?? "").trim();
+    const images = imageUrls.map((url) => normalizeImageItem(url));
     const parseId = getYoutubeParser();
-    const videoId = typeof parseId === "function" ? parseId(videoUrl) : null;
-    if (videoId) {
-      const videoItem = normalizeVideoItem(videoUrl, videoId);
-      if (items.length > 0) {
-        items.splice(1, 0, videoItem);
-      } else {
-        items.push(videoItem);
+    const videos = [];
+    for (const url of catalogVideoUrls(row)) {
+      const videoId = typeof parseId === "function" ? parseId(url) : null;
+      if (!videoId) {
+        continue;
       }
+      videos.push(normalizeVideoItem(url, videoId));
     }
-    return items;
+    return placeVideosAfterFirstImage(images, videos);
   }
 
   /**
-   * Reorder items so video is at index 1 when images exist (second slide).
+   * Keep up to two videos, in order, as the slides immediately after the first image.
    * @param {object[]} items
    * @returns {object[]}
    */
   function enforceProductCarouselVideoPosition(items) {
     const list = Array.isArray(items) ? items.map((item) => ({ ...item })) : [];
-    const videoIdx = list.findIndex((item) => String(item?.kind || "").toLowerCase() === "video");
-    if (videoIdx < 0) {
-      return list;
+    const images = [];
+    const videos = [];
+    for (const item of list) {
+      if (isVideoItem(item)) {
+        if (videos.length < 2) {
+          videos.push(item);
+        }
+        continue;
+      }
+      images.push(item);
     }
-    const video = list[videoIdx];
-    const rest = list.filter((_, index) => index !== videoIdx);
-    const images = rest.filter((item) => String(item?.kind || "image").toLowerCase() !== "video");
-    const out = [];
-    if (images.length) {
-      out.push(images[0]);
-    }
-    out.push(video);
-    for (let i = 1; i < images.length; i += 1) {
-      out.push(images[i]);
-    }
-    return out;
+    return placeVideosAfterFirstImage(images, videos);
   }
 
   /**
-   * Write carousel items into product row IMAGE* and VIDEO1 fields.
+   * Write carousel items into product row IMAGE*, VIDEO1, and VIDEO2 fields.
    * @param {object[]} items
    * @param {object} baseRow
    * @returns {object}
@@ -91,24 +133,16 @@
       row[`IMAGE${i}`] = "";
     }
     row.VIDEO1 = "";
+    row.VIDEO2 = "";
+    delete row.VIDEO3;
 
     const imageUrls = [];
-    let videoUrl = "";
+    const videoUrls = [];
     for (const item of ordered) {
-      const kind = String(item?.kind || "image").trim().toLowerCase();
-      if (kind === "video") {
-        const parseId = getYoutubeParser();
-        const fromId = String(item.videoId || "").trim();
-        const fromUrl = String(item.url || "").trim();
-        if (fromUrl) {
-          videoUrl = fromUrl;
-        } else if (fromId) {
-          videoUrl = `https://www.youtube.com/watch?v=${fromId}`;
-        } else if (typeof parseId === "function" && fromUrl) {
-          const parsed = parseId(fromUrl);
-          if (parsed) {
-            videoUrl = fromUrl;
-          }
+      if (isVideoItem(item)) {
+        const url = videoUrlFromCarouselItem(item);
+        if (url && videoUrls.length < 2) {
+          videoUrls.push(url);
         }
         continue;
       }
@@ -121,7 +155,8 @@
     for (let i = 0; i < 10; i += 1) {
       row[`IMAGE${i + 1}`] = imageUrls[i] || "";
     }
-    row.VIDEO1 = videoUrl;
+    row.VIDEO1 = videoUrls[0] || "";
+    row.VIDEO2 = videoUrls[1] || "";
 
     return row;
   }
@@ -130,5 +165,6 @@
     productRowToCarouselItems,
     enforceProductCarouselVideoPosition,
     carouselItemsToProductRow,
+    videoUrlFromCarouselItem,
   };
 })();

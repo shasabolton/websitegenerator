@@ -1515,9 +1515,25 @@
     }
 
     const existing = products[index] && typeof products[index] === "object" ? products[index] : {};
-    products[index] = { ...existing, ...mutableRow, SKU: existing.SKU ?? sku };
+    const merged = { ...existing, ...mutableRow, SKU: existing.SKU ?? sku };
+    if (!String(merged.VIDEO2 ?? "").trim() && String(merged.VIDEO3 ?? "").trim()) {
+      merged.VIDEO2 = merged.VIDEO3;
+    }
+    delete merged.VIDEO3;
+    if (merged.VIDEO2 === undefined) {
+      merged.VIDEO2 = "";
+    }
+    products[index] = merged;
 
-    const columns = Array.isArray(root.columns) ? root.columns.slice() : [];
+    const columns = (Array.isArray(root.columns) ? root.columns : []).filter((column) => column !== "VIDEO3");
+    if (!columns.includes("VIDEO2")) {
+      const video1At = columns.indexOf("VIDEO1");
+      if (video1At >= 0) {
+        columns.splice(video1At + 1, 0, "VIDEO2");
+      } else {
+        columns.push("VIDEO2");
+      }
+    }
     const columnSet = new Set(columns);
     for (const key of ["SLUG", "REDIRECTS", "LINKS", "DRAFT"]) {
       if (!columnSet.has(key)) {
@@ -2355,11 +2371,20 @@
       return [];
     }
     const ids = new Set();
+    const collect = window.generateProductBody?.collectProductCarouselVideoUrls;
     for (const row of Array.isArray(products) ? products : []) {
-      const url = String(row?.VIDEO1 ?? row?.video01 ?? row?.VIDEO_1 ?? "").trim();
-      const id = parse(url);
-      if (id) {
-        ids.add(id);
+      const urls =
+        typeof collect === "function"
+          ? collect(row)
+          : [
+              String(row?.VIDEO1 ?? row?.video01 ?? row?.VIDEO_1 ?? "").trim(),
+              String(row?.VIDEO2 ?? row?.VIDEO3 ?? "").trim(),
+            ].filter(Boolean);
+      for (const url of urls) {
+        const id = parse(url);
+        if (id) {
+          ids.add(id);
+        }
       }
     }
     return Array.from(ids);
