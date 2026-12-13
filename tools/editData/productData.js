@@ -67,6 +67,19 @@ function sanitizeProductLinksForSave(value) {
   return parseProductLinksList(value);
 }
 
+function productQuantityNumber(row) {
+  const raw = String(row?.QUANTITY ?? "").trim();
+  if (!raw) {
+    return null;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isProductZeroStock(row) {
+  return productQuantityNumber(row) === 0;
+}
+
 /**
  * @param {string} segment - `shop/<segment>` slug part
  * @param {string} redirectPath - stored redirect (segment or full path)
@@ -1023,6 +1036,8 @@ function clearProductLayoutOverlays() {
     parseRedirectsList,
     parseProductLinksList,
     sanitizeProductLinksForSave,
+    productQuantityNumber,
+    isProductZeroStock,
     normalizeRedirectPath,
     redirectPathMatchesProductSlug,
     slugify,

@@ -222,26 +222,43 @@
         return escHtml(s).replace(/`/g, "&#96;");
       }
 
+      function findProductRowForLine(line) {
+        var sku = String(line.sku || "").trim();
+        if (!sku || !cachedProducts || !window.productData) {
+          return null;
+        }
+        var row = cachedProducts.find(function (p) {
+          return p && String(p.SKU || "").trim() === sku;
+        });
+        return row || null;
+      }
+
       function resolveLineProductHref(line) {
         var path = String(line.productPath || "").trim();
         if (path) {
           return path;
         }
-        var sku = String(line.sku || "").trim();
-        if (!sku || !cachedProducts || !window.productData) {
+        if (!window.productData || typeof window.productData.getProductSlugForRow !== "function") {
           return "";
         }
-        if (typeof window.productData.getProductSlugForRow !== "function") {
-          return "";
-        }
-        var row = cachedProducts.find(function (p) {
-          return p && String(p.SKU || "").trim() === sku;
-        });
+        var row = findProductRowForLine(line);
         if (!row) {
           return "";
         }
         var seg = window.productData.getProductSlugForRow(row, cachedProducts);
         return seg ? "shop/" + seg : "";
+      }
+
+      function isBackOrderLine(line) {
+        var row = findProductRowForLine(line);
+        if (!row) {
+          return false;
+        }
+        if (typeof window.productData.isProductZeroStock === "function") {
+          return window.productData.isProductZeroStock(row);
+        }
+        var rawQuantity = String(row.QUANTITY == null ? "" : row.QUANTITY).trim();
+        return rawQuantity !== "" && Number(rawQuantity) === 0;
       }
 
       function formatMoney(amount, currency) {
@@ -1084,6 +1101,9 @@
             var thumb = line.imageUrl ? String(line.imageUrl).trim() : "";
             var lineTotal = lineSubtotal(line);
             var productHref = resolveLineProductHref(line);
+            var backOrderBlock = isBackOrderLine(line)
+              ? '<p class="cart-line-backorder">Back order: allow one month.</p>'
+              : "";
             var thumbInner = thumb
               ? '<img src="' +
                 escAttr(thumb) +
@@ -1131,6 +1151,7 @@
               '<p class="cart-line-unit">' +
               escHtml(formatMoney(unit, currency)) +
               " each</p>" +
+              backOrderBlock +
               "</div>" +
               '<div class="cart-line-qty" role="group" aria-label="Quantity for ' +
               escAttr(varSumm ? title + " (" + varSumm + ")" : title) +
