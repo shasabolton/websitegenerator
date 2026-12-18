@@ -22,9 +22,50 @@
       "clearFloat": ""
     },
     {
-      "type": "text",
-      "format": "plain",
-      "content": ""
+      "type": "image",
+      "src": "https://images.contraptioncart.com/Blogs/roboRiniSkinOff.JPG",
+      "alt": "",
+      "caption": "",
+      "width": "50",
+      "align": "left"
+    },
+    {
+      "type": "image",
+      "src": "https://images.contraptioncart.com/Blogs/roboRiniHeadMech.JPG",
+      "alt": "",
+      "caption": "",
+      "width": "50",
+      "align": "left"
+    },
+    {
+      "type": "image",
+      "src": "https://images.contraptioncart.com/talkingHead/faceMech.png",
+      "alt": "",
+      "caption": "",
+      "width": "50",
+      "align": "left"
+    },
+    {
+      "type": "image",
+      "src": "https://images.contraptioncart.com/talkingHead/servos.png",
+      "alt": "",
+      "caption": "",
+      "width": "50",
+      "align": "left"
+    },
+    {
+      "type": "image",
+      "src": "https://i.etsystatic.com/25031074/r/il/9516fd/8848283571/il_570xN.8848283571_nxzc.jpg",
+      "alt": "",
+      "caption": "",
+      "width": "50",
+      "align": "left"
+    },
+    {
+      "type": "product_thumbs",
+      "slugs": [
+        "animatronic-talking-head-kit"
+      ]
     }
   ]
 }
